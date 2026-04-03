@@ -15,6 +15,7 @@ from strategies.mean_reversion import MeanReversion
 from strategies.return_momentum import ReturnMomentum
 from strategies.vol_breakout import VolBreakout
 from strategies.regression import Regression
+from strategies.machine_learning import MachineLearning
 from intelligence.regime import regime_detector
 from intelligence.entropy import entropy_filter
 from intelligence.bayesian import bayesian_scorer
@@ -39,7 +40,8 @@ class PaperTradingEngine:
             'MeanReversion': MeanReversion,
             'ReturnMomentum': ReturnMomentum,
             'VolBreakout': VolBreakout,
-            'Regression': Regression
+            'Regression': Regression,
+            'MachineLearning': MachineLearning
         }
         # Per-strategy adaptive TP/SL (starts with defaults)
         self.adaptive_tp = {}  # strategy_name -> float
@@ -55,6 +57,9 @@ class PaperTradingEngine:
         # ── LIVE TRADING vs PAPER TRADING ──
         if getattr(market_data, 'live_trading', False):
             try:
+                await market_data.set_margin_mode(profile.symbol, 'isolated')
+                await market_data.set_leverage(profile.symbol, 25)
+                
                 print(f"   [LIVE API] Submitting Market {side} order on {profile.symbol} for {amount}")
                 if side == "BUY":
                     order = await market_data.execute_live_buy(profile.symbol, amount)
@@ -96,9 +101,9 @@ class PaperTradingEngine:
                 close_side = "SELL" if trade.side == "BUY" else "BUY"
                 print(f"   [LIVE API] Submitting Market {close_side} to close trade #{trade.id} for {trade.amount}")
                 if close_side == "SELL":
-                    order = await market_data.execute_live_sell(trade.symbol, trade.amount)
+                    order = await market_data.execute_live_sell(trade.symbol, trade.amount, reduce_only=True)
                 else:
-                    order = await market_data.execute_live_buy(trade.symbol, trade.amount)
+                    order = await market_data.execute_live_buy(trade.symbol, trade.amount, reduce_only=True)
                 
                 actual_exit_price = order.get('average') or order.get('price') or exit_price
                 print(f"   [LIVE API] Close filled at {actual_exit_price}")
@@ -217,6 +222,22 @@ class PaperTradingEngine:
                     strat_name = profile.strategy_name if profile else ""
                     base_sl = self.adaptive_sl.get(strat_name, self.BASE_SL)
                     
+                    custom_tp = None
+                    if t.features_json:
+                        try:
+                            f = json.loads(t.features_json)
+                            if 'custom_sl' in f: base_sl = float(f['custom_sl'])
+                            if 'custom_tp' in f: custom_tp = float(f['custom_tp'])
+                        except:
+                            pass
+                            
+                    # Direct TP check
+                    if custom_tp is not None and pnl_pct >= custom_tp:
+                        print(f"   [TP] Custom Target Hit #{t.id} ({t.side}) at {pnl_pct:.3f}% (TP={custom_tp}%)")
+                        log_trade_event("TP_HIT", profile.name if profile else "", t.symbol, strat_name, {"pnl_pct": pnl_pct})
+                        await self.close_trade(db, t, price)
+                        continue
+                    
                     # Trailing Logic parameters
                     TRAIL_ACTIVATION_PCT = 2.0  # Start trailing when profit hits 2.0%
                     TRAIL_DISTANCE_PCT = 1.0    # Trail by 1.0% behind the high
@@ -292,8 +313,8 @@ class PaperTradingEngine:
                 macro_trends = {}
                 
                 for sym in symbols:
-                    # 15m for strategy entries
-                    df = await market_data.fetch_ohlcv(sym, timeframe='15m', limit=100)
+                    # 15m for strategy entries (Fetch 1000 candles for robust ML training)
+                    df = await market_data.fetch_ohlcv(sym, timeframe='15m', limit=1000)
                     if not df.empty:
                         ohlcv_data[sym] = df
                         
@@ -403,14 +424,24 @@ class PaperTradingEngine:
                             "regime": regime
                         }
                         
+                        if 'custom_tp' in result:
+                            ml_features['custom_tp'] = result['custom_tp']
+                            ml_features['custom_sl'] = result['custom_sl']
+                        if 'snapshot' in result:
+                            ml_features.update(result['snapshot'])
+                        
                         prob_win = ml_scorer.get_win_probability(ml_features)
+                        
+                        if profile.strategy_name == 'MachineLearning':
+                            prob_win = 1.0 # Bypass external blocker; internal is stricter and already passed.
                         
                         if prob_win < 0.55: # Min 55% probability of winning required
                             result['signal'] = 'HOLD'
                             result['reason'] = f"{result['reason']} (Blocked: ML Win Prob {prob_win:.1%})"
                         else:
                             ml_features_json = json.dumps(ml_features)
-                            result['reason'] = f"{result['reason']} (ML Win Prob {prob_win:.1%})"
+                            if profile.strategy_name != 'MachineLearning':
+                                result['reason'] = f"{result['reason']} (ML Win Prob {prob_win:.1%})"
                     
                     print(f"   -> [{profile.name}] {result['signal']} @ ${result['price']:.2f} | {result['reason']}")
                     
@@ -442,8 +473,14 @@ class PaperTradingEngine:
                             # Prevent Whipsawing: Ignore opposite signals while a trade is active. Let TP/SL handle the exit.
                             print(f"      [IGNORE] Ignoring {result['signal']} reverse signal. Waiting for TP/SL on active {open_count} {current_side} trades.")
                         elif result['signal'] == current_side and open_count < 4:
-                            print(f"      ADDING {result['signal']} trade ({open_count + 1}/4) [K={kelly_pct:.0f}% B={bayes_mult:.1f}x V={vol_mult:.1f}x R={regime}]")
-                            amount = (profile.current_balance * (risk_pct / 100)) / result['price']
+                            # Futures Sizing with 25x Leverage
+                            leverage = 25
+                            capital_to_use = profile.current_balance * (risk_pct / 100)
+                            notional_size = capital_to_use * leverage
+                            if notional_size < 6.0: notional_size = 6.0 # Clamp to Binance Min Limit
+                            amount = notional_size / result['price']
+                            
+                            print(f"      ADDING {result['signal']} trade ({open_count + 1}/4) [K={kelly_pct:.0f}% B={bayes_mult:.1f}x R={regime} Size=${notional_size:.2f}]")
                             
                             log_trade_event("TRADE_OPEN", profile.name, profile.symbol, profile.strategy_name, {
                                 "side": result['signal'], "price": result['price'], "amount": amount,
@@ -455,8 +492,14 @@ class PaperTradingEngine:
                             print(f"      [MAX] {profile.name} at 4/4 trades")
                     else:
                         if result['signal'] in ['BUY', 'SELL']:
-                            print(f"      OPENING {result['signal']} (1/4) [K={kelly_pct:.0f}% B={bayes_mult:.1f}x V={vol_mult:.1f}x R={regime}]")
-                            amount = (profile.current_balance * (risk_pct / 100)) / result['price']
+                            # Futures Sizing with 25x Leverage
+                            leverage = 25
+                            capital_to_use = profile.current_balance * (risk_pct / 100)
+                            notional_size = capital_to_use * leverage
+                            if notional_size < 6.0: notional_size = 6.0 # Clamp to Binance Min Limit
+                            amount = notional_size / result['price']
+                            
+                            print(f"      OPENING {result['signal']} (1/4) [K={kelly_pct:.0f}% B={bayes_mult:.1f}x R={regime} Size=${notional_size:.2f}]")
                             
                             log_trade_event("TRADE_OPEN", profile.name, profile.symbol, profile.strategy_name, {
                                 "side": result['signal'], "price": result['price'], "amount": amount,

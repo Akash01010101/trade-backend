@@ -149,14 +149,14 @@ class RegimeDetector:
         Return which strategy classes should be active under the given regime.
         """
         if regime == "TRENDING":
-            return ['MACrossover', 'ReturnMomentum', 'SRBreakout', 'Supertrend', 'VolBreakout', 'Momentum']
+            return ['MACrossover', 'ReturnMomentum', 'SRBreakout', 'Supertrend', 'VolBreakout', 'Momentum', 'MachineLearning']
         elif regime == "RANGING":
-            return ['MeanReversion', 'Grid', 'BBReversion', 'RSIReversion', 'Regression']
+            return ['MeanReversion', 'Grid', 'BBReversion', 'RSIReversion', 'Regression', 'MachineLearning']
         elif regime == "VOLATILE":
             # All strategies allowed but with reduced position sizes
             return ['MeanReversion', 'MACrossover', 'RSIReversion', 'BBReversion', 'Supertrend', 
                     'Grid', 'ReturnMomentum', 'VolBreakout', 'Regression', 'SRBreakout',
-                    'Momentum', 'EMARibbon']
+                    'Momentum', 'EMARibbon', 'MachineLearning']
         else:  # RANDOM
             return []  # No trading in random walk regime
     

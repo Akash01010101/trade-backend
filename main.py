@@ -37,6 +37,7 @@ async def startup_event():
         ("Return Momentum", "ReturnMomentum"),
         ("Volatility Breakout", "VolBreakout"),
         ("Regression Channel", "Regression"),
+        ("Machine Learning Robot", "MachineLearning"),
     ]
     for name, strat_code in default_strats:
         exists = db.query(database.Profile).filter(database.Profile.strategy_name == strat_code).first()
@@ -45,8 +46,8 @@ async def startup_event():
                 name=f"{name} Bot",
                 strategy_name=strat_code,
                 symbol="BTC/USDT",
-                initial_capital=100.0,
-                current_balance=100.0,
+                initial_capital=10.0,
+                current_balance=10.0,
                 max_drawdown_limit=10.0,
                 risk_per_trade=25.0,
                 status="paused"
@@ -85,7 +86,7 @@ class ProfileCreate(BaseModel):
     name: str
     strategy_name: str
     symbol: str = "BTC/USDT"
-    initial_capital: float = 100.0
+    initial_capital: float = 10.0
     max_drawdown_limit: float = 10.0
     risk_per_trade: float = 25.0
 
