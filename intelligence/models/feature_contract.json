@@ -1,0 +1,64 @@
+{
+  "all_features": [
+    "aggressor_flow_20",
+    "atr_ratio",
+    "bollinger_pctb",
+    "book_pressure_proxy",
+    "day",
+    "depth_imbalance_1",
+    "depth_imbalance_5",
+    "eth_btc_mom",
+    "flow_acceleration",
+    "frac_diff_z",
+    "funding_rate",
+    "gk_volatility",
+    "hour",
+    "log_return",
+    "macd_hist_slope",
+    "microprice_dev",
+    "mom_1h",
+    "mom_4h",
+    "momentum",
+    "skewness",
+    "spread_proxy_bps",
+    "trend_strength",
+    "vol_cluster",
+    "vol_ratio"
+  ],
+  "flow_features": [
+    "aggressor_flow_20",
+    "flow_acceleration",
+    "microprice_dev",
+    "book_pressure_proxy",
+    "spread_proxy_bps",
+    "depth_imbalance_1",
+    "depth_imbalance_5"
+  ],
+  "momentum_features": [
+    "log_return",
+    "momentum",
+    "mom_1h",
+    "mom_4h",
+    "frac_diff_z",
+    "trend_strength",
+    "macd_hist_slope"
+  ],
+  "meanrev_features": [
+    "vol_ratio",
+    "gk_volatility",
+    "skewness",
+    "bollinger_pctb",
+    "atr_ratio"
+  ],
+  "regime_features": [
+    "atr_ratio",
+    "vol_cluster",
+    "gk_volatility",
+    "hour",
+    "day",
+    "funding_rate",
+    "eth_btc_mom"
+  ],
+  "version": "V15",
+  "trained_at": "2026-04-07 20:27:12"
+}

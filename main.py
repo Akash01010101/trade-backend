@@ -38,6 +38,7 @@ async def startup_event():
         ("Volatility Breakout", "VolBreakout"),
         ("Regression Channel", "Regression"),
         ("Machine Learning Robot", "MachineLearning"),
+        ("Omega MultiModel Bot", "MultiModel"),
     ]
     for name, strat_code in default_strats:
         exists = db.query(database.Profile).filter(database.Profile.strategy_name == strat_code).first()

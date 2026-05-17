@@ -16,6 +16,7 @@ from strategies.return_momentum import ReturnMomentum
 from strategies.vol_breakout import VolBreakout
 from strategies.regression import Regression
 from strategies.machine_learning import MachineLearning
+from strategies.multi_model import MultiModel
 from intelligence.regime import regime_detector
 from intelligence.entropy import entropy_filter
 from intelligence.bayesian import bayesian_scorer
@@ -41,7 +42,8 @@ class PaperTradingEngine:
             'ReturnMomentum': ReturnMomentum,
             'VolBreakout': VolBreakout,
             'Regression': Regression,
-            'MachineLearning': MachineLearning
+            'MachineLearning': MachineLearning,
+            'MultiModel': MultiModel
         }
         # Per-strategy adaptive TP/SL (starts with defaults)
         self.adaptive_tp = {}  # strategy_name -> float
@@ -371,10 +373,11 @@ class PaperTradingEngine:
                         continue
                     
                     # Check if strategy is allowed in current regime
-                    allowed = regime_detector.get_allowed_strategies(regime)
-                    if allowed and profile.strategy_name not in allowed:
-                        print(f"   -> [{profile.name}] SKIPPED | {profile.strategy_name} not suitable for {regime} regime")
-                        continue
+                    if profile.strategy_name not in ["MultiModel"]:
+                        allowed = regime_detector.get_allowed_strategies(regime)
+                        if allowed and profile.strategy_name not in allowed:
+                            print(f"   -> [{profile.name}] SKIPPED | {profile.strategy_name} not suitable for {regime} regime")
+                            continue
                     
                     # Check if Bayesian system has paused this strategy
                     if bayesian_scorer.is_paused(profile.strategy_name):
@@ -384,21 +387,26 @@ class PaperTradingEngine:
                     strat_class = self.strategy_classes.get(profile.strategy_name)
                     if not strat_class:
                         continue
-                        
-                    strategy = strat_class(profile.symbol)
+                    
+                    # Cache strategy instances so RL state and counters persist
+                    cache_key = f"{profile.id}_{profile.strategy_name}"
+                    if cache_key not in self.strategies:
+                        self.strategies[cache_key] = strat_class(profile.symbol)
+                    strategy = self.strategies[cache_key]
                     result = strategy.evaluate(df)
                     
                     # Intercept via 1D Macro Trend Alignment
-                    macro_trend = macro_trends.get(profile.symbol, "UNKNOWN")
-                    if macro_trend == "BULL" and result['signal'] == 'SELL':
-                        result['signal'] = 'HOLD'
-                        result['reason'] = f"{result['reason']} (Blocked: Counter to 1D Bull Trend)"
-                    elif macro_trend == "BEAR" and result['signal'] == 'BUY':
-                        result['signal'] = 'HOLD'
-                        result['reason'] = f"{result['reason']} (Blocked: Counter to 1D Bear Trend)"
+                    if profile.strategy_name not in ["MultiModel"]:
+                        macro_trend = macro_trends.get(profile.symbol, "UNKNOWN")
+                        if macro_trend == "BULL" and result['signal'] == 'SELL':
+                            result['signal'] = 'HOLD'
+                            result['reason'] = f"{result['reason']} (Blocked: Counter to 1D Bull Trend)"
+                        elif macro_trend == "BEAR" and result['signal'] == 'BUY':
+                            result['signal'] = 'HOLD'
+                            result['reason'] = f"{result['reason']} (Blocked: Counter to 1D Bear Trend)"
                     
-                    # Intercept BUY/SELL signals via Volume Filter
-                    if result['signal'] in ['BUY', 'SELL']:
+                    # Intercept BUY/SELL signals via Volume Filter (bypass for MultiModel — has own filters)
+                    if result['signal'] in ['BUY', 'SELL'] and profile.strategy_name not in ['MultiModel']:
                         valid_volume = volume_filter.is_valid_volume(df)
                         if not valid_volume:
                             result['signal'] = 'HOLD'
@@ -432,8 +440,8 @@ class PaperTradingEngine:
                         
                         prob_win = ml_scorer.get_win_probability(ml_features)
                         
-                        if profile.strategy_name == 'MachineLearning':
-                            prob_win = 1.0 # Bypass external blocker; internal is stricter and already passed.
+                        if profile.strategy_name in ['MachineLearning', 'MultiModel']:
+                            prob_win = 1.0 # Bypass — these have superior internal filters
                         
                         if prob_win < 0.55: # Min 55% probability of winning required
                             result['signal'] = 'HOLD'
@@ -469,6 +477,13 @@ class PaperTradingEngine:
                     
                     if open_count > 0:
                         current_side = open_trades[0].side
+                        
+                        if result['signal'] == 'CLOSE':
+                            print(f"      [RL VETO] Force Closing active {current_side} trade due to Agent override.")
+                            for t in open_trades:
+                                await self.close_trade(db, t, result.get('price', current_price))
+                            continue
+                            
                         if result['signal'] in ['BUY', 'SELL'] and current_side != result['signal']:
                             # Prevent Whipsawing: Ignore opposite signals while a trade is active. Let TP/SL handle the exit.
                             print(f"      [IGNORE] Ignoring {result['signal']} reverse signal. Waiting for TP/SL on active {open_count} {current_side} trades.")
